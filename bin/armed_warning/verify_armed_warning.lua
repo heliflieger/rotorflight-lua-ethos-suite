@@ -130,9 +130,9 @@ lcd = setmetatable({
   font = function() end,
   getTextSize = function(text) return #tostring(text) * 7, 14 end,
   getWindowSize = function() return winW, winH end,
-  -- No focus: the dashboard draws its focus frame only with focus, and a focus frame
-  -- drawn on an early warm-up paint would end paintFrame() before the armed bar is drawn.
-  hasFocus = function() return false end,
+  -- Focused, as the pilot has it when the keys are routed to the widget. The focus
+  -- frame is then drawn too, so paintFrame() waits for theme output and not for it.
+  hasFocus = function() return true end,
   isVisible = function() return true end,
   invalidate = function() end,
 }, {__index = function() return function() end end})
@@ -238,6 +238,20 @@ end
 -- One full paint, retried over wakeups until the theme has drawn something.
 -- Returns false, and records a failed check, when the paint raises or never draws.
 -- The drawing checks after it must not pass against an empty or partial record.
+-- The focus frame is four filled rectangles in FOCUS_FRAME (255, 170, 0).
+local function isFocusFrame(c)
+  return type(c) == "table" and c.r == 255 and c.g == 170 and c.b == 0
+end
+
+-- Rectangles the theme and the armed bar drew, without the focus frame.
+local function themeRectCount()
+  local n = 0
+  for _, r in ipairs(rects) do
+    if not isFocusFrame(r.color) then n = n + 1 end
+  end
+  return n
+end
+
 local function paintFrame()
   rects, texts = {}, {}
   for _ = 1, 20 do
@@ -246,7 +260,7 @@ local function paintFrame()
       check("paint: the dashboard paints without error", false, err)
       return false
     end
-    if #rects > 0 then return true end
+    if themeRectCount() > 0 then return true end
     descriptor.wakeup(state)
   end
   check("paint: the dashboard draws within 20 wakeups", false)
@@ -366,14 +380,21 @@ check("disarmed: no Armed label is drawn", not hasLabel() and not r.label)
 check("disarmed: nothing else red is drawn", not r.other)
 
 -- 2. Armed (property on, default): a bar across the top, the label hanging below it,
---    and no frame on the other edges.
+--    and no other red rectangle. The widget has focus, so the yellow focus frame is
+--    drawn as well, and it must come before the bar: the bar covers its top edge.
 setArmed(true)
 paintFrame()
 r = redRects()
 check("armed: the red bar is drawn across the top edge", r.bar)
 check("armed: the Armed label is drawn", hasLabel())
 check("armed: the label hangs from the centre of the bar", labelCentred())
-check("armed: no frame edge or other red rectangle is drawn", not r.other)
+check("armed: no other red rectangle is drawn", not r.other)
+local frameAt, barAt
+for i, rc in ipairs(rects) do
+  if isFocusFrame(rc.color) and not frameAt then frameAt = i end
+  if isRed(rc.color) and rc.y == 0 and rc.w == winW and rc.h == 4 and not barAt then barAt = i end
+end
+check("armed, focused: the focus frame is drawn, before the bar", frameAt ~= nil and barAt ~= nil and frameAt < barAt)
 
 -- 3. Disarmed again: the warning goes away.
 setArmed(false)

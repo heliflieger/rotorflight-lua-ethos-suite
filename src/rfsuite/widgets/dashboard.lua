@@ -2064,13 +2064,17 @@ local function drawFooterAlert(widget, w, h)
 end
 
 -- Focus frame: shows which widget receives the rotary and PAGE keys. paint()
--- reads lcd.hasFocus(); event() invalidates on key input so the frame follows
--- a focus change without waiting for an unrelated repaint.
+-- reads the focus state once; event() invalidates on key input only when that
+-- state differs from the frame last drawn.
 local FOCUS_FRAME = lcd.RGB(255, 170, 0, 1) -- yellow accent, as tune_advisor uses in dark mode
 local FOCUS_FRAME_T = 3
 
+local function hasFocus()
+  return (lcd.hasFocus and lcd.hasFocus()) == true
+end
+
+-- Draws the frame. Only called from paint(), and only while the widget has focus.
 local function drawFocusFrame(w, h)
-  if not (lcd.hasFocus and lcd.hasFocus()) then return end
   local t = FOCUS_FRAME_T
   lcd.color(FOCUS_FRAME)
   lcd.drawFilledRectangle(0, 0, w, t)
@@ -2079,9 +2083,11 @@ local function drawFocusFrame(w, h)
   lcd.drawFilledRectangle(w - t, 0, t, h)
 end
 
-local function paint(widget)
-  sampleStackFromPaint()
-  local w, h = lcd.getWindowSize()
+-- Paints the dashboard body and reports how paint() must finish:
+--   "full"    the theme, toolbar and info panel are painted;
+--   "picker"  the battery picker is open (it is drawn by paint(), last);
+--   "partial" the paint is not finished, and another tick has been requested.
+local function paintBody(widget, w, h)
   -- A pending theme reload is finished by wakeup() (requestThemeReload() sets
   -- needsPaint), not here. Preparing here as well ran a second first-wake pass
   -- on top of engine.paint()'s own, and put the first paint after a connect or
@@ -2089,20 +2095,16 @@ local function paint(widget)
   -- (bin/perf/measure_dashboard_instructions.lua). Boxes not yet woken paint
   -- their placeholder shell until wakeup() reaches them.
   if paintDashboard(widget, w, h) == false then
-    drawFocusFrame(w, h)
     requestPaint(widget)
     invalidateWidgetGlobal(widget)
-    return
+    return "partial"
   end
   if widget.toolbarVisible then dimDashboard(w, h) end
   drawToolbar(widget, w, h)
   if widget.batteryPicker then
-    -- The picker is modal: nothing is drawn over it. The footer banner would
-    -- cover the bottom row of pack cells (CodeRabbit on #2519), so it waits
-    -- until the picker closes. The armed bar stays under the picker, as before.
+    -- The armed bar stays under the picker, as before.
     drawArmedWarning(widget, w, h)
-    drawBatteryPicker(widget, w, h)
-    return
+    return "picker"
   end
   -- The panel draws on top of a full theme paint. On a dense theme's first
   -- paint after a reload the two together can pass Ethos's instruction
@@ -2113,20 +2115,47 @@ local function paint(widget)
     if not ok then
       if isInstructionBudgetError(err) then
         widget.dashboardPaintRetryPending = true
-        drawFocusFrame(w, h)
         requestPaint(widget)
-        return
+        return "partial"
       end
       print("[dashboard] info panel paint failed: " .. tostring(err))
       setInfoPanelVisible(widget, false)
     end
   end
+  return "full"
+end
+
+local function paint(widget)
+  sampleStackFromPaint()
+  local w, h = lcd.getWindowSize()
+  local focused = hasFocus()
+  if widget.focusFrameShown == true and not focused then
+    -- The last paint drew the frame, and an engine paint that resumes an earlier
+    -- pass skips the background wipe that would clear its edges. Start the next
+    -- engine paint over, so the wipe runs.
+    widget.dashboardPaintRetryIndex = nil
+  end
+  widget.focusFrameShown = focused
+
+  local mode = paintBody(widget, w, h)
+  if mode == "picker" then
+    -- The picker is modal: the footer banner stays off it. It would cover the
+    -- bottom row of pack cells (CodeRabbit on #2519), so it waits until the
+    -- picker closes. The focus frame stays on top, so the pilot sees which
+    -- widget has the keys.
+    drawBatteryPicker(widget, w, h)
+    if focused then drawFocusFrame(w, h) end
+    return
+  end
   -- After the toolbar and the info panel, which both paint opaque areas that
-  -- would hide the frame edges, and before the armed bar and footer alert.
-  drawFocusFrame(w, h)
-  -- Last, so the armed bar stays on top of the info panel and the toolbar dim.
-  drawArmedWarning(widget, w, h)
-  drawFooterAlert(widget, w, h)
+  -- would hide the frame edges, and before the armed bar, which hangs from the
+  -- top edge over the frame.
+  if focused then drawFocusFrame(w, h) end
+  if mode == "full" then
+    -- Last, so the armed bar stays on top of the info panel and the toolbar dim.
+    drawArmedWarning(widget, w, h)
+    drawFooterAlert(widget, w, h)
+  end
 end
 
 local function consumeTouchEvents()
@@ -2137,7 +2166,12 @@ local function consumeTouchEvents()
 end
 
 local function event(widget, category, value, x, y)
-  if category == EVT_KEY then invalidateWidget(widget) end
+  -- A key repaints only when the focus frame is out of date (focus gained or
+  -- lost since the last paint). The key branches below invalidate for their own
+  -- state changes.
+  if category == EVT_KEY and hasFocus() ~= (widget.focusFrameShown == true) then
+    invalidateWidget(widget)
+  end
   if widget.gestureConsumeUntilTouchEnd and category == EVT_TOUCH then
     local now = clock()
     local staleConsume = widget.gestureConsumeStartedAt > 0 and (now - widget.gestureConsumeStartedAt) >= GESTURE_CONSUME_TIMEOUT
@@ -2191,7 +2225,10 @@ local function event(widget, category, value, x, y)
     elseif value == KEY_ENTER_BREAK then
       local item = TOOLBAR_ITEMS[idx]
       widget.toolbarLastActive = clock()
-      if activateToolbarItem(widget, item) then return true end
+      if activateToolbarItem(widget, item) then
+        invalidateWidget(widget)
+        return true
+      end
       requestPaint(widget)
       invalidateWidget(widget)
       return true

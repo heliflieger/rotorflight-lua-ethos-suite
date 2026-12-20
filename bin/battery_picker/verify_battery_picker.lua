@@ -396,7 +396,7 @@ check("choosing the Battery tile hides the toolbar", state.toolbarVisible ~= tru
 -- use. So tick the widget until it paints, and bound the wait.
 local painted, paintErr = true, nil
 for _ = 1, 20 do
-  drawn = {}
+  drawn, rects = {}, {}
   painted, paintErr = pcall(descriptor.paint, state)
   if not painted or #drawn > 0 then break end
   descriptor.wakeup(state)
@@ -404,6 +404,18 @@ end
 check("painting the open picker runs without error", painted, paintErr)
 check("the picker is drawn once the dashboard has painted", #drawn > 0,
   "no text drawn in 20 ticks")
+-- The widget has focus (hasFocus above), so the focus frame is drawn while the picker
+-- is open: its four edges of the 480x320 window are the last rectangles painted, over
+-- the picker.
+local frameEdges = {{0, 0, 480, 3}, {0, 317, 480, 3}, {0, 0, 3, 320}, {477, 0, 3, 320}}
+local frameLast = #rects >= 4
+for i, e in ipairs(frameEdges) do
+  local r = rects[#rects - 4 + i]
+  if not (frameLast and r and r.x == e[1] and r.y == e[2] and r.w == e[3] and r.h == e[4]) then
+    frameLast = false
+  end
+end
+check("picker open, focused: the focus frame is drawn last, over the picker", frameLast)
 local seen = {}
 for _, text in ipairs(drawn) do seen[text] = true end
 local allNumbers = true
