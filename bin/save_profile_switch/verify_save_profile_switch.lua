@@ -313,8 +313,10 @@ do
   local sent, retries = save(rt, opts)
   local pid1, gov1 = wrote(1)
   check("both records land in profile 1", pid1 and gov1)
-  check("MSP_STATUS is asked before each write, then the commit",
-    table.concat(sent, ",") == "101,95,101,149,250", table.concat(sent, ","))
+  -- 187 is the flight controller's clock, asked when the save begins (#3061); the profile checks
+  -- and the commit are unchanged.
+  check("the clock is asked first; MSP_STATUS is asked before each write, then the commit",
+    table.concat(sent, ",") == "187,101,95,101,149,250", table.concat(sent, ","))
   check("each write leaves the queue once", #retries == 2 and retries[1] == 0 and retries[2] == 0)
   check("no save error", not reported(SAVE_FAILED) and not reported(SAVE_FAILED_RUNNING), lastDialog())
   if opts.cleanup then opts.cleanup() end

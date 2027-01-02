@@ -55,6 +55,7 @@ local requireModule = package.loaded["rfsuite.lib.require"] or assert(loadfile("
 local pageModules = requireModule("app/page_modules.lua")
 local bus = requireModule("lib/bus.lua")
 local eeprom = requireModule("lib/msp_eeprom.lua")
+local txInfo = requireModule("lib/msp_tx_info.lua")
 local reboot = requireModule("lib/msp_reboot.lua")
 local closeKey = requireModule("app/close_key.lua")
 local header = requireModule("app/header.lua")
@@ -1172,6 +1173,8 @@ function PageRuntime:performSave(focusFn)
 
   -- Set once a source's write is acknowledged: from then on the FC may already run the new values.
   local wroteAny = false
+  -- The flight controller's clock when the save began (MSP_TX_INFO, #3061): nil when it was not read.
+  local clockAtStart = nil
 
   -- A save that sends a write must stop, unsent, once the active profile is
   -- not the one the data was read from (issue #2809): the write would land in
@@ -1246,24 +1249,49 @@ function PageRuntime:performSave(focusFn)
         onAllWritten()
         return
       end
-      local stored = false
-      bus.publish("msp.request", eeprom.buildWriteMessage(function()
-        stored = true
-        onAllWritten()
-      end, function(reason)
-        -- The queue also comes here when the callback above raised
-        if stored then
+      local function sendEeprom()
+        local stored = false
+        bus.publish("msp.request", eeprom.buildWriteMessage(function()
+          stored = true
           onAllWritten()
+        end, function(reason)
+          -- The queue also comes here when the callback above raised
+          if stored then
+            onAllWritten()
+            return
+          end
+          self_:log("performSave: EEPROM_WRITE failed: " .. tostring(reason))
+          if self_.isArmed == true then
+            self_.pendingSaveArmed = true
+          else
+            self_.pendingSaveError = reason or true
+            self_.pendingSaveRunning = wroteAny or nil
+          end
+          finishSave()
+        end))
+      end
+
+      -- The EEPROM write stores what the flight controller holds in RAM. If its clock was set when
+      -- the save began and is not set now, it restarted in between: the values written so far are
+      -- gone, and this write would store only what came after the restart. Nothing is stored then,
+      -- and the pilot is told (#3061). A flight controller that cannot answer MSP_TX_INFO now is not
+      -- taken as saved either, since the check cannot be made.
+      if clockAtStart ~= txInfo.CLOCK_SET then
+        sendEeprom()
+        return
+      end
+      bus.publish("msp.request", txInfo.buildReadMessage(function(status)
+        if self_.disposed then return end
+        if status.clockSet == txInfo.CLOCK_SET then
+          sendEeprom()
           return
         end
-        self_:log("performSave: EEPROM_WRITE failed: " .. tostring(reason))
-        if self_.isArmed == true then
-          self_.pendingSaveArmed = true
-        else
-          self_.pendingSaveError = reason or true
-          self_.pendingSaveRunning = wroteAny or nil
-        end
-        finishSave()
+        self_:log("performSave: the flight controller restarted during the save; nothing is stored")
+        stopSave("the flight controller restarted during the save", false)
+      end, function(reason)
+        if self_.disposed then return end
+        self_:log("performSave: MSP_TX_INFO failed before the EEPROM write: " .. tostring(reason))
+        stopSave("clock " .. tostring(reason), false)
       end))
       return
     end
@@ -1350,6 +1378,16 @@ function PageRuntime:performSave(focusFn)
     return
   end
 
+  -- The clock when the save begins (#3061). Asked for and not waited for: the queue answers in
+  -- order, so this answer comes before the first write's. A flight controller that does not answer
+  -- MSP_TX_INFO leaves clockAtStart nil, and the save goes on without the check, as before.
+  if self.eepromWrite then
+    bus.publish("msp.request", txInfo.buildReadMessage(function(status)
+      if not self_.disposed then clockAtStart = status.clockSet end
+    end, function()
+      clockAtStart = nil
+    end))
+  end
   writeSource(1)
 end
 

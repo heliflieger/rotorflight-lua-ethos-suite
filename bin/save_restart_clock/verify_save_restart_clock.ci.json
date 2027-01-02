@@ -1,0 +1,7 @@
+{
+  "id": "save-restart-clock",
+  "name": "A save that finds the flight controller restarted stores nothing and says so",
+  "step": "Check the save's restart guard through the real page runtime and a scripted flight controller",
+  "script": "bin/save_restart_clock/verify_save_restart_clock.lua",
+  "rationale": "A save writes its settings one after the other and then asks the flight controller to store them. The values are only in its working memory until then. When the flight controller restarts in between, the save went on and ended like any other, so the page counted as saved. The flight controller's clock is set by the connection, and a restart clears it, and MSP_TX_INFO (187) reports in byte 2 whether it is set (firmware msp.c, MSP_TX_INFO case).\n\nThe save now asks for the clock when it begins, and again before the EEPROM write. If it was set and is no longer set, the EEPROM write is not sent, and the save reports the failure. A flight controller that does not answer MSP_TX_INFO, or a clock that was never set, saves as before.\n\nThe harness drives the real app/page_runtime.lua with a scripted flight controller that has a clock and can restart after the first write. It pins that a save without a restart stores, that a restart between the writes stores nothing and is reported, that a flight controller without MSP_TX_INFO saves as before, and that a clock that was never set is no sign of a restart.\n\nPass --self-test to take the check before the EEPROM write out and require the restart to be stored and shown as saved."
+}
